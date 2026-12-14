@@ -9,7 +9,8 @@ export default function Register() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
-  const [role, setRole] = useState<'donor' | 'ngo' | 'admin'>('donor');
+  const [orgName, setOrgName] = useState('');
+  const [role, setRole] = useState<'donor' | 'ngo'>('donor');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -22,17 +23,17 @@ export default function Register() {
       setError('Passwords do not match');
       return;
     }
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters');
       return;
     }
     setLoading(true);
     try {
-      await register(email.trim(), password, role);
-      setSuccess('Account created. Sign in with your email and password below.');
+      const res = await register(email.trim(), password, role, orgName.trim());
+      setSuccess(res.message);
       setPassword('');
       setConfirm('');
-      setTimeout(() => navigate('/login'), 1500);
+      setTimeout(() => navigate('/login'), 2500);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
@@ -61,14 +62,14 @@ export default function Register() {
             />
           </div>
           <div className="form-group">
-            <label>Password (min 6 characters)</label>
+            <label>Password (min 8 characters)</label>
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
               required
-              minLength={6}
+              minLength={8}
               disabled={loading}
             />
           </div>
@@ -87,14 +88,28 @@ export default function Register() {
             <label>I am a</label>
             <select
               value={role}
-              onChange={(e) => setRole(e.target.value as 'donor' | 'ngo' | 'admin')}
+              onChange={(e) => setRole(e.target.value as 'donor' | 'ngo')}
               disabled={loading}
             >
               <option value="donor">Donor (restaurant / event)</option>
               <option value="ngo">NGO (claim & distribute food)</option>
-              <option value="admin">Admin</option>
             </select>
           </div>
+          {role === 'ngo' && (
+            <>
+              <div className="form-group">
+                <label>Organisation name</label>
+                <input
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  placeholder="e.g. Hope Foundation"
+                  maxLength={200}
+                  disabled={loading}
+                />
+              </div>
+              <p className="muted">NGO accounts are reviewed by an admin before they can claim food.</p>
+            </>
+          )}
           {error && <p className="error-msg">{error}</p>}
           {success && <p className="success-msg">{success}</p>}
           <button type="submit" className="btn btn-primary btn-block" disabled={loading}>

@@ -1,17 +1,18 @@
 import { useState, useEffect } from 'react';
 import { Plus, Package, Clock, MapPin, Loader2 } from 'lucide-react';
-import { foodPosts } from '../api/client';
-import type { FoodPost } from '../api/client';
+import { foodPosts, claims } from '../api/client';
+import type { FoodPost, Claim } from '../api/client';
 
 const STATUS_LABEL: Record<string, string> = {
   posted: 'Posted',
   claimed: 'Claimed by NGO',
   picked: 'Picked up',
-  distributed: 'Distributed',
+  closed: 'Distributed',
 };
 
 export default function Donor() {
   const [list, setList] = useState<FoodPost[]>([]);
+  const [donorClaims, setDonorClaims] = useState<Claim[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
@@ -27,16 +28,23 @@ export default function Donor() {
   function load() {
     setLoading(true);
     setError('');
-    foodPosts
-      .my()
-      .then(setList)
+    Promise.all([foodPosts.my(), claims.forDonor()])
+      .then(([posts, cl]) => {
+        setList(posts);
+        setDonorClaims(cl);
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   }
 
   useEffect(() => {
     load();
+    // refresh so a pickup code appears when the NGO starts pickup
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
   }, []);
+
+  const pendingPickups = donorClaims.filter((c) => c.status === 'claimed' && c.pickup_otp);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -148,6 +156,18 @@ export default function Donor() {
         </div>
       )}
 
+      {pendingPickups.map((c) => {
+        const fp = Array.isArray(c.food_posts) ? c.food_posts[0] : c.food_posts;
+        return (
+          <div key={c.id} className="card pickup-code-card">
+            <p>
+              An NGO is on the way to collect <strong>{fp?.food_type ?? 'your food'}</strong>. Read this
+              code to them at handover:
+            </p>
+            <p className="pickup-code">{c.pickup_otp}</p>
+          </div>
+        );
+      })}
       {loading ? (
         <p className="loading-msg"><Loader2 size={24} className="spin" /> Loading…</p>
       ) : list.length === 0 ? (
@@ -160,7 +180,7 @@ export default function Donor() {
           {list.map((post) => (
             <li key={post.id} className="card post-card">
               <div className="post-meta">
-                <span className="post-status status-{post.status.toLowerCase()}">
+                <span className={`post-status status-${post.status}`}>
                   {STATUS_LABEL[post.status] ?? post.status}
                 </span>
                 {post.expiry_time && (

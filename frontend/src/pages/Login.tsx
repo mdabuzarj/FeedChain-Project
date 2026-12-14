@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Heart, Loader2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { DEMO_LOGIN_ENABLED } from '../api/client';
 
 export default function Login() {
   const { login, loginWithPassword } = useAuth();
@@ -52,13 +53,15 @@ export default function Login() {
           >
             Email & password
           </button>
-          <button
-            type="button"
-            className={mode === 'demo' ? 'active' : ''}
-            onClick={() => setMode('demo')}
-          >
-            Demo (role only)
-          </button>
+          {DEMO_LOGIN_ENABLED && (
+            <button
+              type="button"
+              className={mode === 'demo' ? 'active' : ''}
+              onClick={() => setMode('demo')}
+            >
+              Demo (role only)
+            </button>
+          )}
         </div>
 
         <form onSubmit={handleSubmit}>

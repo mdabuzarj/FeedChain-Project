@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Package,
   Truck,
@@ -7,15 +7,21 @@ import {
   Loader2,
   MapPin,
   Clock,
+  ShieldAlert,
 } from 'lucide-react';
 import { foodPosts, claims, distribution } from '../api/client';
-import type { FoodPost, Claim, DistributionForm } from '../api/client';
+import type { FoodPost, Claim } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 
 const STATUS_LABEL: Record<string, string> = {
   claimed: 'Claimed – go pick up',
   picked: 'Picked – mark distribution',
   distributed: 'Distributed',
+  cancelled: 'Cancelled',
 };
+
+// Chennai city centre, used if the browser denies location access.
+const DEFAULT_LOCATION = { lat: 13.0827, lng: 80.2707 };
 
 function getPost(claim: Claim): FoodPost | null {
   const fp = claim.food_posts;
@@ -24,195 +30,169 @@ function getPost(claim: Claim): FoodPost | null {
   return null;
 }
 
-// Hardcoded OTP generator - same for all
-const generateOTP = () => '123456';
-
 export default function Ngo() {
+  const { user } = useAuth();
   const [nearby, setNearby] = useState<FoodPost[]>([]);
   const [myClaims, setMyClaims] = useState<Claim[]>([]);
   const [loadingNearby, setLoadingNearby] = useState(true);
   const [loadingClaims, setLoadingClaims] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [actioning, setActioning] = useState<string | null>(null);
-  
-  // OTP verification state
+  const [location, setLocation] = useState(DEFAULT_LOCATION);
+
+  // Pickup verification: the NGO enters the code the donor reads out at handover
   const [otpClaimId, setOtpClaimId] = useState<string | null>(null);
   const [otpValue, setOtpValue] = useState('');
-  const [generatedOtp, setGeneratedOtp] = useState('');
-  
-  // Distribution form state
-  const [distributeClaimId, setDistributeClaimId] = useState<string | null>(null);
-  const [distributeForm, setDistributeForm] = useState<Partial<DistributionForm>>({
-    distribution_location: '',
-    people_fed: undefined,
-    distribution_date: '',
-    distribution_time: '',
-    impact_note: '',
-  });
 
-  function loadNearby() {
+  // Distribution form
+  const [distributeClaimId, setDistributeClaimId] = useState<string | null>(null);
+  const [locationText, setLocationText] = useState('');
+  const [peopleFed, setPeopleFed] = useState('');
+  const [impactNote, setImpactNote] = useState('');
+
+  const loadNearby = useCallback((lat: number, lng: number) => {
     setLoadingNearby(true);
-    setError('');
     foodPosts
-      .nearby(13.0827, 80.2707)
+      .nearby(lat, lng)
       .then(setNearby)
       .catch((e) => setError(e.message))
       .finally(() => setLoadingNearby(false));
-  }
+  }, []);
 
-  function loadClaims() {
+  const loadClaims = useCallback(() => {
     setLoadingClaims(true);
-    setError('');
     claims
       .my()
       .then(setMyClaims)
       .catch((e) => setError(e.message))
       .finally(() => setLoadingClaims(false));
-  }
-
-  useEffect(() => {
-    loadNearby();
-    loadClaims();
   }, []);
 
-  function handleClaim(postId: string) {
+  useEffect(() => {
+    loadClaims();
+    if (!navigator.geolocation) {
+      loadNearby(DEFAULT_LOCATION.lat, DEFAULT_LOCATION.lng);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setLocation(here);
+        loadNearby(here.lat, here.lng);
+      },
+      () => loadNearby(DEFAULT_LOCATION.lat, DEFAULT_LOCATION.lng),
+      { timeout: 5000 }
+    );
+  }, [loadClaims, loadNearby]);
+
+  function run(id: string, action: () => Promise<unknown>, after?: () => void) {
     setError('');
-    setActioning(postId);
-    claims
-      .claim(postId)
-      .then(() => {
-        loadNearby();
-        loadClaims();
-      })
+    setNotice('');
+    setActioning(id);
+    action()
+      .then(() => after?.())
       .catch((e) => setError(e.message))
       .finally(() => setActioning(null));
+  }
+
+  function handleClaim(postId: string) {
+    run(postId, () => claims.claim(postId), () => {
+      loadNearby(location.lat, location.lng);
+      loadClaims();
+    });
   }
 
   function handleCancel(claimId: string) {
-    setError('');
-    setActioning(claimId);
-    claims
-      .cancel(claimId)
-      .then(() => loadClaims())
-      .catch((e) => setError(e.message))
-      .finally(() => setActioning(null));
+    run(claimId, () => claims.cancel(claimId), () => {
+      loadClaims();
+      loadNearby(location.lat, location.lng);
+    });
   }
 
-  function handlePickup(claimId: string) {
-    setError('');
-    const otp = generateOTP();
-    setGeneratedOtp(otp);
-    setOtpClaimId(claimId);
-    setOtpValue('');
-  }
-
-  function handlePickup(claimId: string) {
-    setError('');
-    const otp = generateOTP();
-    setGeneratedOtp(otp);
-    setOtpClaimId(claimId);
-    setOtpValue('');
+  function handleStartPickup(claimId: string) {
+    run(claimId, () => claims.pickup(claimId), () => {
+      setOtpClaimId(claimId);
+      setOtpValue('');
+      setNotice('Ask the donor for the 6-digit pickup code shown on their dashboard.');
+    });
   }
 
   function handleVerifyOtp() {
     if (!otpClaimId) return;
-    
-    console.log('🔐 Verifying OTP for claim:', otpClaimId);
-    setError('');
-    setActioning(otpClaimId);
-    
-    claims
-      .pickup(otpClaimId)
-      .then((res) => {
-        console.log('✅ Pickup successful:', res);
-        setOtpClaimId(null);
-        setOtpValue('');
-        setGeneratedOtp('');
-        loadClaims();
-      })
-      .catch((e) => {
-        console.error('❌ Pickup error:', e);
-        setError(e.message);
-      })
-      .finally(() => {
-        setActioning(null);
-      });
-  }
-
-  function handleDistributeSubmit() {
-    if (!distributeClaimId || !distributeForm.distribution_location?.trim() || distributeForm.people_fed == null) {
-      setError('Distribution location and number of people fed are mandatory');
-      return;
-    }
-    const num = Number(distributeForm.people_fed);
-    if (Number.isNaN(num) || num < 1) {
-      setError('Enter a valid number of people fed');
-      return;
-    }
-    setError('');
-    setActioning(distributeClaimId);
-    distribution
-      .distribute(distributeClaimId, {
-        distribution_location: distributeForm.distribution_location.trim(),
-        people_fed: num,
-        distribution_date: new Date().toISOString().split('T')[0],
-        distribution_time: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-        impact_note: distributeForm.impact_note?.trim() || undefined,
-      })
-      .then(() => {
-        setDistributeClaimId(null);
-        setDistributeForm({
-          distribution_location: '',
-          people_fed: undefined,
-          distribution_date: '',
-          distribution_time: '',
-          impact_note: '',
-        });
-        loadClaims();
-      })
-      .catch((e) => setError(e.message))
-      .finally(() => setActioning(null));
+    const id = otpClaimId;
+    run(id, () => claims.verify(id, otpValue.trim()), () => {
+      setOtpClaimId(null);
+      setOtpValue('');
+      setNotice('Pickup verified.');
+      loadClaims();
+    });
   }
 
   function openDistribute(claimId: string) {
     setDistributeClaimId(claimId);
-    setDistributeForm({
-      distribution_location: '',
-      people_fed: undefined,
-      impact_note: '',
-    });
+    setLocationText('');
+    setPeopleFed('');
+    setImpactNote('');
+  }
+
+  function handleDistributeSubmit() {
+    const num = Number(peopleFed);
+    if (!distributeClaimId || !locationText.trim() || !Number.isInteger(num) || num < 1) {
+      setError('Enter a distribution location and a valid number of people fed');
+      return;
+    }
+    const id = distributeClaimId;
+    run(
+      id,
+      () =>
+        distribution.distribute(id, {
+          distribution_location: locationText.trim(),
+          people_fed: num,
+          impact_note: impactNote.trim() || undefined,
+        }),
+      () => {
+        setDistributeClaimId(null);
+        loadClaims();
+      }
+    );
   }
 
   return (
     <div className="container">
       <h1 className="page-title">NGO Dashboard</h1>
+      {user?.verified === false && (
+        <p className="error-msg">
+          <ShieldAlert size={16} /> Your NGO is awaiting admin approval. You can browse food, but
+          claiming is enabled once an admin verifies your account.
+        </p>
+      )}
       {error && <p className="error-msg">{error}</p>}
+      {notice && <p className="success-msg">{notice}</p>}
 
       <section className="ngo-section">
-        <h2>Available food to claim</h2>
+        <h2>Available food near you</h2>
         {loadingNearby ? (
           <p className="loading-msg"><Loader2 size={24} className="spin" /> Loading…</p>
         ) : nearby.length === 0 ? (
           <div className="empty-state card">
             <Package size={40} />
-            <p>No available posts right now. Check back later.</p>
+            <p>No available posts nearby right now. Check back later.</p>
           </div>
         ) : (
           <ul className="post-list">
             {nearby.map((post) => (
               <li key={post.id} className="card post-card">
                 <div className="post-meta">
-                  {post.expiry_time && (
-                    <span className="post-expiry">
-                      <Clock size={14} /> Expires {new Date(post.expiry_time).toLocaleString()}
-                    </span>
-                  )}
+                  <span className="post-expiry">
+                    <Clock size={14} /> Expires {new Date(post.expiry_time).toLocaleString()}
+                  </span>
                 </div>
                 <h3>{post.food_type}</h3>
                 <p className="post-quantity">{post.quantity}</p>
-                {(post.pickup_lat != null || post.pickup_lng != null) && (
+                {post.distance_km != null && (
                   <p className="post-location">
-                    <MapPin size={14} /> {post.pickup_lat}, {post.pickup_lng}
+                    <MapPin size={14} /> {post.distance_km} km away
                   </p>
                 )}
                 <button
@@ -244,52 +224,43 @@ export default function Ngo() {
               const post = getPost(claim);
               const isOtpOpen = otpClaimId === claim.id;
               const isDistributeOpen = distributeClaimId === claim.id;
-
               return (
                 <li key={claim.id} className="card claim-card">
                   <div className="claim-header">
-                    <span className={`post-status status-${claim.status.toLowerCase()}`}>
+                    <span className={`post-status status-${claim.status}`}>
                       {STATUS_LABEL[claim.status] ?? claim.status}
                     </span>
-                    {post && (
-                      <span className="claim-food">{post.food_type} · {post.quantity}</span>
-                    )}
+                    {post && <span className="claim-food">{post.food_type} · {post.quantity}</span>}
                   </div>
                   {post?.expiry_time && (
                     <p className="post-expiry">
                       <Clock size={14} /> Expires {new Date(post.expiry_time).toLocaleString()}
                     </p>
                   )}
+
                   {claim.status === 'claimed' && (
                     <div className="claim-actions">
                       {isOtpOpen ? (
-                        <div className="verify-box" style={{ padding: '1rem', backgroundColor: '#f0f8ff', borderRadius: '0.5rem', border: '2px solid #2ecc71' }}>
-                          <div style={{ textAlign: 'center', marginBottom: '1rem' }}>
-                            <p style={{ fontSize: '1.1rem', fontWeight: 'bold', marginBottom: '0.5rem' }}>
-                              📱 OTP Sent to Donor
-                            </p>
-                            <p style={{ fontSize: '2rem', letterSpacing: '0.3em', fontWeight: 'bold', color: '#2ecc71', fontFamily: 'monospace', marginBottom: '1rem' }}>
-                              {generatedOtp}
-                            </p>
-                            <p style={{ fontSize: '0.85rem', color: '#666' }}>
-                              Confirm this OTP to verify pickup
-                            </p>
-                          </div>
+                        <div className="verify-box">
+                          <label>Pickup code from the donor</label>
+                          <input
+                            value={otpValue}
+                            onChange={(e) => setOtpValue(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            inputMode="numeric"
+                            placeholder="6-digit code"
+                            autoFocus
+                          />
                           <div className="btn-row">
-                            <button 
-                              type="button" 
-                              className="btn btn-ghost btn-sm" 
-                              onClick={() => setOtpClaimId(null)}
-                            >
-                              ❌ Cancel
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOtpClaimId(null)}>
+                              Close
                             </button>
-                            <button 
-                              type="button" 
-                              className="btn btn-primary btn-sm" 
-                              onClick={handleVerifyOtp} 
-                              disabled={!!actioning}
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={handleVerifyOtp}
+                              disabled={otpValue.length < 6 || !!actioning}
                             >
-                              {actioning === otpClaimId ? <Loader2 size={16} className="spin" /> : '✅ Confirm Pickup'}
+                              {actioning === claim.id ? <Loader2 size={16} className="spin" /> : 'Confirm pickup'}
                             </button>
                           </div>
                         </div>
@@ -298,10 +269,10 @@ export default function Ngo() {
                           <button
                             type="button"
                             className="btn btn-accent btn-sm"
-                            onClick={() => handlePickup(claim.id)}
+                            onClick={() => handleStartPickup(claim.id)}
                             disabled={!!actioning}
                           >
-                            {actioning === claim.id ? <Loader2 size={16} className="spin" /> : '📞 Start Pickup'}
+                            {actioning === claim.id ? <Loader2 size={16} className="spin" /> : 'Start pickup'}
                           </button>
                           <button
                             type="button"
@@ -315,6 +286,7 @@ export default function Ngo() {
                       )}
                     </div>
                   )}
+
                   {claim.status === 'picked' && (
                     <div className="claim-actions">
                       <button
@@ -327,54 +299,56 @@ export default function Ngo() {
                       </button>
                     </div>
                   )}
-                  {claim.status === 'distributed' && claim.distribution_form && (
+
+                  {claim.status === 'distributed' && (
                     <div className="distributed-info">
-                      <CheckCircle size={16} /> Distributed · {claim.distribution_form.people_fed} people fed
-                      {claim.distribution_form.distribution_location && ` · ${claim.distribution_form.distribution_location}`}
-                      {claim.distribution_form.impact_note && (
-                        <p className="impact-note">{claim.distribution_form.impact_note}</p>
-                      )}
+                      <CheckCircle size={16} /> Distributed · {claim.people_served} people fed
+                      {claim.distribution_location && ` · ${claim.distribution_location}`}
+                      {claim.impact_note && <p className="impact-note">{claim.impact_note}</p>}
                     </div>
                   )}
+
                   {isDistributeOpen && (
-                    <div className="distribute-box" style={{ padding: '1rem', backgroundColor: '#f9f9f9', borderRadius: '0.5rem' }}>
-                      <h4 style={{ marginTop: 0, marginBottom: '1rem' }}>📍 Complete Distribution</h4>
+                    <div className="distribute-box">
+                      <h4>Complete distribution</h4>
                       <div className="form-group">
-                        <label>📍 Distribution Location *</label>
+                        <label>Distribution location *</label>
                         <input
-                          value={distributeForm.distribution_location || ''}
-                          onChange={(e) => setDistributeForm({ ...distributeForm, distribution_location: e.target.value })}
-                          placeholder="e.g. Community Center, Shelter A, Street Name"
-                          required
+                          value={locationText}
+                          onChange={(e) => setLocationText(e.target.value)}
+                          placeholder="e.g. Community centre, Shelter A"
                         />
                       </div>
                       <div className="form-group">
-                        <label>👥 Number of People Fed *</label>
+                        <label>Number of people fed *</label>
                         <input
                           type="number"
                           min={1}
-                          value={distributeForm.people_fed || ''}
-                          onChange={(e) => setDistributeForm({ ...distributeForm, people_fed: e.target.value ? parseInt(e.target.value) : undefined })}
+                          value={peopleFed}
+                          onChange={(e) => setPeopleFed(e.target.value)}
                           placeholder="e.g. 45"
-                          required
                         />
                       </div>
                       <div className="form-group">
-                        <label>💬 Impact Note (optional)</label>
+                        <label>Impact note (optional)</label>
                         <textarea
-                          value={distributeForm.impact_note || ''}
-                          onChange={(e) => setDistributeForm({ ...distributeForm, impact_note: e.target.value })}
-                          placeholder="e.g. Distributed to families and individuals in need"
+                          value={impactNote}
+                          onChange={(e) => setImpactNote(e.target.value)}
                           rows={2}
-                          style={{ resize: 'vertical' }}
+                          maxLength={1000}
                         />
                       </div>
                       <div className="btn-row">
                         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDistributeClaimId(null)}>
-                          ❌ Cancel
+                          Cancel
                         </button>
-                        <button type="button" className="btn btn-primary btn-sm" onClick={handleDistributeSubmit} disabled={!!actioning}>
-                          {actioning === distributeClaimId ? <Loader2 size={16} className="spin" /> : '✅ Complete Distribution'}
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={handleDistributeSubmit}
+                          disabled={!!actioning}
+                        >
+                          {actioning === claim.id ? <Loader2 size={16} className="spin" /> : 'Complete distribution'}
                         </button>
                       </div>
                     </div>

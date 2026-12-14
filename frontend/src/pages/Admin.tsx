@@ -1,26 +1,37 @@
 import { useState, useEffect } from 'react';
-import { Loader2, Package, FileCheck } from 'lucide-react';
+import { Loader2, Package, FileCheck, Building2 } from 'lucide-react';
 import { admin } from '../api/client';
-import type { FoodPost, Claim } from '../api/client';
+import type { FoodPost, Claim, NgoAccount } from '../api/client';
 
 export default function Admin() {
   const [foodPostsList, setFoodPostsList] = useState<FoodPost[]>([]);
   const [claimsList, setClaimsList] = useState<Claim[]>([]);
+  const [ngos, setNgos] = useState<NgoAccount[]>([]);
+  const [approving, setApproving] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   useEffect(() => {
     setLoading(true);
     setError('');
-    admin
-      .overview()
-      .then((res) => {
+    Promise.all([admin.overview(), admin.ngos()])
+      .then(([res, ngoList]) => {
         setFoodPostsList(res.food_posts ?? []);
         setClaimsList(res.claims ?? []);
+        setNgos(ngoList);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   }, []);
+
+  function approve(id: string) {
+    setApproving(id);
+    admin
+      .verifyNgo(id)
+      .then(() => setNgos((l) => l.map((n) => (n.id === id ? { ...n, verified: true } : n))))
+      .catch((e) => setError(e.message))
+      .finally(() => setApproving(null));
+  }
 
   if (loading) {
     return (
@@ -47,6 +58,42 @@ export default function Admin() {
         <span>{foodPostsList.length} food posts</span>
         <span>{claimsList.length} claims</span>
       </div>
+
+      <section className="admin-section">
+        <h2><Building2 size={22} /> NGO accounts</h2>
+        {ngos.length === 0 ? (
+          <p className="muted">No NGOs have registered yet.</p>
+        ) : (
+          <div className="admin-table-wrap">
+            <table className="admin-table">
+              <thead>
+                <tr><th>Organisation</th><th>Email</th><th>Status</th><th></th></tr>
+              </thead>
+              <tbody>
+                {ngos.map((n) => (
+                  <tr key={n.id}>
+                    <td>{n.org_name || '–'}</td>
+                    <td>{n.email}</td>
+                    <td>{n.verified ? 'Verified' : 'Pending'}</td>
+                    <td>
+                      {!n.verified && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => approve(n.id)}
+                          disabled={approving === n.id}
+                        >
+                          {approving === n.id ? <Loader2 size={14} className="spin" /> : 'Approve'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <section className="admin-section">
         <h2><Package size={22} /> Food posts</h2>
