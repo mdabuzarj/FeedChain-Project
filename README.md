@@ -1,184 +1,132 @@
 # FeedChain – Food Rescue & Distribution System
 
-## Team Name
-**CODE_AVENGERS**
+**Team:** CODE_AVENGERS
 
-## Team Members
-- **Mohammed Aasif** – Database Design & Presenter  
-- **Mohammed Ayaz A** – Backend Architecture & System Design  
-- **T. Mohammed Nabeel** – Backend Logic & API Integration  
-- **Mohammed Abuzar J** – Testing & Flow Validation  
-- **Mohammed Aamir. T** – Documentation & Demo Flow  
+| Member | Role |
+| --- | --- |
+| Mohammed Aasif | Database Design & Presenter |
+| Mohammed Ayaz A | Backend Architecture & System Design |
+| T. Mohammed Nabeel | Backend Logic & API Integration |
+| Mohammed Abuzar J | Testing & Flow Validation |
+| Mohammed Aamir. T | Documentation & Demo Flow |
 
----
+**Live demo:** _add your Vercel URL_ · **API docs:** _add your Render URL_`/docs`
 
-## Problem Statement
-Large amounts of edible food are wasted daily while NGOs and volunteers struggle to source food reliably.  
-Existing solutions often stop at *listing food*, lacking accountability, verification, and measurable impact.
+## Problem
 
----
+Large amounts of edible food are wasted daily while NGOs struggle to source food reliably.
+Most platforms stop at *listing* food. FeedChain enforces the **whole lifecycle** — post, claim,
+verified pickup, distribution, impact — so every rescue is accountable and measurable.
 
-## Solution Overview
-**FeedChain** is a backend-driven food rescue system that enforces the **complete lifecycle of food donation** — from posting to verified distribution — with strict role control, state transitions, and impact tracking.
+## How it works
 
-Instead of being a simple CRUD application, FeedChain functions as a **state-driven system** ensuring transparency, safety, and accountability.
+```
+Donor posts food ──► Verified NGO claims it ──► NGO starts pickup (one-time code is generated)
+        ▲                  (DB-level lock)                      │
+        │                                          Donor reads the code to the NGO in person
+        │                                                       ▼
+   Impact stats ◄── NGO records people served ◄── NGO enters the code ► pickup verified
+```
 
----
+Post status: `POSTED → CLAIMED → PICKED → CLOSED` (a cancelled claim returns the post to `POSTED`).
 
-## Core Flow (End-to-End)
+## Features
 
-1. **Donor posts food**
-   - Food type, quantity, expiry time, pickup location
-2. **Verified NGO claims food**
-   - Database-level locking prevents multiple claims
-3. **Pickup initiation**
-   - OTP generated for secure pickup verification
-4. **Pickup verification**
-   - OTP must match → food marked as picked
-5. **Distribution**
-   - NGO records where and to how many people food was distributed
-6. **Closure**
-   - Food post is closed and impact metrics are updated
+- **Role-based access** – Donor / NGO / Admin, enforced on every endpoint.
+- **Email + password auth** – bcrypt-hashed passwords, JWT bearer tokens. Admins can't self-register.
+- **NGO verification** – new NGOs must be approved by an admin before they can claim food.
+- **Race-condition-safe claiming** – a partial unique index on `claims(food_post_id)` guarantees at most one active claim per post, even if two NGOs click at the same moment.
+- **OTP pickup verification** – random 6-digit code, 30-minute expiry, locked after 5 wrong attempts. The donor sees the code; the NGO must collect it in person.
+- **Ownership checks** – an NGO can only pickup / verify / cancel / distribute its own claims.
+- **Nearby discovery** – haversine distance filtering (default 25 km) sorted nearest-first, using the browser's location.
+- **Impact tracking** – people served and distributions, shown on a public impact page.
+- **Admin dashboard** – NGO approvals plus an overview of all posts and claims.
 
----
+## Tech stack
 
-## System Roles
+| Layer | Technology |
+| --- | --- |
+| Backend | Python 3.12, FastAPI, Pydantic |
+| Database | PostgreSQL (Supabase) – schema in [`backend/schema.sql`](backend/schema.sql) |
+| Auth | bcrypt + JWT (PyJWT) |
+| Frontend | React 18, TypeScript, Vite, React Router |
+| Testing | pytest (32 tests, in-memory DB fake), GitHub Actions CI |
+| Deployment | Render (API, Docker) · Vercel (frontend) · Supabase (DB) |
 
-### Donor
-- Create food posts
-- Track status (Posted → Claimed → Picked → Distributed)
+## Project structure
 
-### NGO
-- Discover nearby food
-- Claim food (exclusive lock)
-- Verify pickup (OTP)
-- Record distribution details
+```
+backend/
+  app/core        config, JWT/bcrypt, lazy Supabase client
+  app/routers     auth, food_posts, claims, distribution, impact, admin
+  app/schemas     request/response models
+  schema.sql      database schema + constraints
+  scripts/        create_admin.py
+  tests/          unit + API tests
+frontend/src      pages (Donor, Ngo, Admin, Impact, Login, Register), api client, auth context
+```
 
-### Admin (optional)
-- Monitor system activity
-- Approve NGOs
-- View impact metrics
+## API summary
 
----
+| Method & path | Who | Purpose |
+| --- | --- | --- |
+| `POST /auth/register`, `POST /auth/login`, `GET /auth/me` | public / any | Account + session |
+| `POST /food-posts`, `GET /food-posts/my` | donor | Create / list own posts |
+| `GET /food-posts/nearby?lat&lng&radius_km` | NGO | Discover open food, nearest first |
+| `POST /food-posts/{id}/claim` | verified NGO | Claim (exclusive) |
+| `GET /claims/my`, `GET /claims/for-donor` | NGO / donor | Claims (donor view includes the pending pickup code) |
+| `POST /claims/{id}/pickup` · `/verify` · `/cancel` · `/distribute` | owning NGO | Lifecycle steps |
+| `GET /impact/summary` | public | Aggregate impact |
+| `GET /admin/overview`, `GET /admin/ngos`, `POST /admin/ngos/{id}/verify` | admin | Oversight + NGO approval |
 
-## Key Features
+Interactive docs are served at `/docs`.
 
-- ✅ Role-based authentication (Donor / NGO / Admin)
-- ✅ Race-condition safe food claiming
-- ✅ OTP-based pickup verification
-- ✅ Strict status transitions (state machine)
-- ✅ Expiry-based food validation
-- ✅ Impact tracking (people served, distribution location)
-- ✅ Scalable REST API design
-- ✅ Production-ready backend architecture
+## Run locally
 
----
+**1. Database** – create a free Supabase project, open the SQL editor and run `backend/schema.sql`.
 
-## Backend Tech Stack
+**2. Backend**
 
-- **Framework:** FastAPI (Python)
-- **Database:** PostgreSQL (Supabase)
-- **Authentication:** Supabase Auth (JWT)
-- **Hosting-ready:** Render / Railway compatible
+```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+cp .env.example .env        # fill in SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, JWT_SECRET_KEY
+python scripts/create_admin.py admin@example.com 'ChangeMe123'
+uvicorn app.main:app --reload
+```
 
----
+**3. Frontend**
 
-## Backend Architecture Philosophy
+```bash
+cd frontend
+cp .env.example .env        # VITE_API_URL=http://localhost:8000
+npm install
+npm run dev                 # http://localhost:5173
+```
 
-- Stateless REST APIs
-- Business logic enforced at API layer
-- Data integrity ensured at database level
-- Clear separation of concerns (auth, claims, distribution, impact)
+**Tests:** `cd backend && pytest -q` (no database or network needed).
 
----
+## Deploy
 
-## API Endpoints & Responsibilities
+1. **Supabase** – run `backend/schema.sql`; copy the project URL and the *service_role* key (server-side only — never expose it in the frontend).
+2. **API on Render** – New → Blueprint → select this repo (uses `render.yaml`). Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `CORS_ORIGINS` (your Vercel URL). Then, in the Render shell, run `python scripts/create_admin.py <email> <password>`.
+3. **Frontend on Vercel** – import the repo, set *Root Directory* to `frontend`, add `VITE_API_URL=https://<your-render-service>.onrender.com`. `vercel.json` handles SPA routing.
+4. Update `CORS_ORIGINS` on Render if your Vercel URL changes, then redeploy.
 
-### Auth
-| Endpoint | Responsibility |
-|------|------|
-| `POST /auth/login` | Authenticate user via Supabase |
-| `GET /auth/me` | Fetch current user details |
+> Render's free tier sleeps after inactivity, so the first request can take ~30–60 s.
 
----
+## Security notes
 
-### Food Posts
-| Endpoint | Responsibility |
-|------|------|
-| `POST /food-posts` | Donor creates a food post |
-| `GET /food-posts` | List available food (filtered by status, expiry, location) |
-| `GET /food-posts/{id}` | View food post details |
+- Secrets live in environment variables only; `.env` is git-ignored.
+- `JWT_SECRET_KEY` is mandatory when `ENV=production`.
+- Role-only demo login is **off** unless `ALLOW_DEMO_LOGIN=true` (local demos only).
+- Tables have Row Level Security enabled; the API accesses them via the server-side service key.
 
----
+## Possible next steps
 
-### Claims
-| Endpoint | Responsibility |
-|------|------|
-| `POST /food-posts/{post_id}/claim` | NGO claims a food post (locked) |
-| `POST /claims/{claim_id}/cancel` | NGO cancels claim (before pickup) |
-
----
-
-### Pickup & Verification
-| Endpoint | Responsibility |
-|------|------|
-| `POST /claims/{claim_id}/pickup` | Initiate pickup & generate OTP |
-| `POST /claims/{claim_id}/verify` | Verify pickup using OTP |
-
----
-
-### Distribution
-| Endpoint | Responsibility |
-|------|------|
-| `POST /claims/{claim_id}/distribute` | Record distribution details and close flow |
-
----
-
-### Impact
-| Endpoint | Responsibility |
-|------|------|
-| `GET /impact/summary` | Aggregate meals served & system impact |
-
----
-
-## Status Lifecycle
-
-
-Each transition is validated and enforced by the backend.
-
----
-
-## Why FeedChain is Different
-
-- Not just listing food — **verifying rescue**
-- Prevents duplicate claims and misuse
-- Converts donations into **measurable social impact**
-- Designed for real NGO and government use cases
-
----
-
-## Current Status
-- Backend fully implemented and tested
-- End-to-end flow verified
-- React frontend with donor/NGO/admin flows and impact page
-
----
-
-## Running the project
-
-### Backend (FastAPI)
-- **Port:** `8000` (e.g. `http://localhost:8000`)
-- Copy `backend/.env.example` to `backend/.env` and set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally `JWT_SECRET_KEY`.
-- From repo root: `cd backend && uvicorn app.main:app --reload --host 0.0.0.0 --port 8000`
-- Health check: `GET http://localhost:8000/health`
-
-### Frontend (React + Vite)
-- **Port:** `5173` (e.g. `http://localhost:5173`)
-- Create `frontend/.env` with `VITE_API_URL=http://localhost:8000`.
-- From repo root: `cd frontend && npm install && npm run dev`
-- Demo login: choose role (Donor / NGO / Admin) and click Continue; no password required.
-
----
+Login rate-limiting, password reset by email, SMS delivery of the pickup code, photo proof of distribution, map view of nearby posts.
 
 ## License
-MIT (for hackathon / educational use)
+
+MIT (hackathon / educational use)

@@ -29,3 +29,8 @@ backend/**/*.pyc
 .DS_Store
 Thumbs.db
 *.log
+
+backend/.venv/
+backend/.pytest_cache/
+.pytest_cache/
+*.tsbuildinfo
