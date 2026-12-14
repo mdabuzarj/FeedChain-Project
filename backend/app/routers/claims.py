@@ -1,221 +1,208 @@
-from __future__ import annotations
-from fastapi import APIRouter, Depends, HTTPException, status
-from datetime import datetime, timezone
-from app.dependencies.auth import get_current_user
+import hmac
+import secrets
+import uuid
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.core import config
+from app.core.db import get_one, is_conflict
 from app.core.supabase import supabase
+from app.dependencies.auth import require_role
 from app.schemas.food import VerifyPickupRequest
+from app.utils.time import parse_iso, utcnow, utcnow_iso
 
 router = APIRouter(tags=["claims"])
 
-@router.post("/food-posts/{post_id}/claim")
-def claim_food(post_id: str, current_user=Depends(get_current_user)):
-    if current_user["role"] != "ngo":
-        raise HTTPException(status_code=403, detail="Only NGOs can claim food")
 
-    # Fetch food post
-    food = (
-        supabase
-        .table("food_posts")
+def _own_claim(claim_id: uuid.UUID, user_id: str) -> dict:
+    """Fetch a claim and make sure it belongs to this NGO."""
+    claim = get_one("claims", claim_id)
+    if not claim:
+        raise HTTPException(404, "Claim not found")
+    if claim["ngo_id"] != user_id:
+        raise HTTPException(403, "Not your claim")
+    return claim
+
+
+def _latest_verification(claim_id: str):
+    rows = (
+        supabase.table("pickup_verification")
         .select("*")
-        .eq("id", post_id)
-        .single()
+        .eq("claim_id", claim_id)
+        .order("created_at", desc=True)
+        .limit(1)
         .execute()
-    ).data
+        .data
+    )
+    return rows[0] if rows else None
 
+
+@router.post("/food-posts/{post_id}/claim")
+def claim_food(post_id: uuid.UUID, current_user=Depends(require_role("ngo"))):
+    ngo = get_one("users", current_user["user_id"])
+    if not ngo or not ngo.get("verified"):
+        raise HTTPException(403, "Your NGO has not been verified by an admin yet")
+
+    food = get_one("food_posts", post_id)
     if not food:
-        raise HTTPException(status_code=404, detail="Food post not found")
-
+        raise HTTPException(404, "Food post not found")
     if food["status"] != "POSTED":
-        raise HTTPException(status_code=400, detail="Food already claimed or unavailable")
+        raise HTTPException(409, "Food already claimed or unavailable")
+    if parse_iso(food["expiry_time"]) <= utcnow():
+        raise HTTPException(400, "Food has expired")
 
-    expiry_dt = datetime.fromisoformat(str(food["expiry_time"]).replace("Z", "+00:00"))
-    if expiry_dt.tzinfo is None:
-        expiry_dt = expiry_dt.replace(tzinfo=timezone.utc)
-    if expiry_dt <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=400, detail="Food has expired")
-
-    # Create claim (DB-level lock via UNIQUE constraint)
+    # The partial unique index on claims(food_post_id) is the real lock:
+    # if two NGOs race, exactly one insert succeeds.
     try:
-        supabase.table("claims").insert({
-            "food_post_id": post_id,
-            "ngo_id": current_user["user_id"],
-            "status": "CLAIMED",
-            "claimed_at": datetime.utcnow().isoformat()
-        }).execute()
-    except Exception:
-        raise HTTPException(
-            status_code=409,
-            detail="Food already claimed by another NGO"
+        claim = (
+            supabase.table("claims")
+            .insert(
+                {
+                    "food_post_id": str(post_id),
+                    "ngo_id": current_user["user_id"],
+                    "status": "CLAIMED",
+                    "claimed_at": utcnow_iso(),
+                }
+            )
+            .execute()
+            .data[0]
         )
+    except Exception as e:
+        if is_conflict(e):
+            raise HTTPException(409, "Food already claimed by another NGO")
+        raise HTTPException(500, "Could not create claim")
 
-    # Update food status
-    supabase.table("food_posts").update({
-        "status": "CLAIMED"
-    }).eq("id", post_id).execute()
-
-    return {"message": "Food successfully claimed"}
+    supabase.table("food_posts").update({"status": "CLAIMED"}).eq(
+        "id", str(post_id)
+    ).execute()
+    return {"message": "Food successfully claimed", "claim_id": claim["id"]}
 
 
 @router.get("/claims/my")
-def my_claims(current_user=Depends(get_current_user)):
-    if current_user["role"] != "ngo":
-        raise HTTPException(status_code=403, detail="Only NGOs can list claims")
-    result = (
+def my_claims(current_user=Depends(require_role("ngo"))):
+    return (
         supabase.table("claims")
         .select("*, food_posts(*)")
         .eq("ngo_id", current_user["user_id"])
         .order("claimed_at", desc=True)
         .execute()
+        .data
     )
-    return result.data
+
+
+@router.get("/claims/for-donor")
+def claims_for_donor(current_user=Depends(require_role("donor"))):
+    """Claims on the donor's posts. While a pickup is pending, includes the OTP
+    the donor reads out to the NGO volunteer at handover."""
+    posts = (
+        supabase.table("food_posts")
+        .select("id")
+        .eq("donor_id", current_user["user_id"])
+        .execute()
+        .data
+    )
+    ids = [p["id"] for p in posts]
+    if not ids:
+        return []
+    claims = (
+        supabase.table("claims")
+        .select("*, food_posts(*)")
+        .in_("food_post_id", ids)
+        .neq("status", "CANCELLED")
+        .order("claimed_at", desc=True)
+        .execute()
+        .data
+    )
+    for c in claims:
+        c["pickup_otp"] = None
+        if c["status"] == "CLAIMED":
+            v = _latest_verification(c["id"])
+            if v and not v["verified"] and parse_iso(v["expires_at"]) > utcnow():
+                c["pickup_otp"] = v["otp_code"]
+    return claims
 
 
 @router.post("/claims/{claim_id}/cancel")
-def cancel_claim(claim_id: str, current_user=Depends(get_current_user)):
-    if current_user["role"] != "ngo":
-        raise HTTPException(status_code=403, detail="Only NGOs can cancel claims")
-
-    claim = (
-        supabase
-        .table("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .single()
-        .execute()
-    ).data
-
-    if not claim:
-        raise HTTPException(status_code=404, detail="Claim not found")
-
-    if claim["ngo_id"] != current_user["user_id"]:
-        raise HTTPException(status_code=403, detail="Not your claim")
-
+def cancel_claim(claim_id: uuid.UUID, current_user=Depends(require_role("ngo"))):
+    claim = _own_claim(claim_id, current_user["user_id"])
     if claim["status"] != "CLAIMED":
-        raise HTTPException(status_code=400, detail="Cannot cancel after pickup")
+        raise HTTPException(400, "Cannot cancel after pickup")
 
-    # Cancel claim
-    supabase.table("claims").update({
-        "status": "CANCELLED"
-    }).eq("id", claim_id).execute()
-
-    # Restore food post
-    supabase.table("food_posts").update({
-        "status": "POSTED"
-    }).eq("id", claim["food_post_id"]).execute()
-
+    supabase.table("claims").update({"status": "CANCELLED"}).eq(
+        "id", claim["id"]
+    ).execute()
+    supabase.table("food_posts").update({"status": "POSTED"}).eq(
+        "id", claim["food_post_id"]
+    ).execute()
     return {"message": "Claim cancelled"}
 
 
 @router.post("/claims/{claim_id}/pickup")
-def pickup_food(claim_id: str, current_user=Depends(get_current_user)):
-    if current_user["role"] != "ngo":
-        raise HTTPException(status_code=403, detail="Only NGOs can pickup food")
-
-    # Fetch claim
-    claim = (
-        supabase
-        .table("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .single()
-        .execute()
-    ).data
-
-    if not claim:
-        raise HTTPException(status_code=404, detail="Claim not found")
-
-    if claim["ngo_id"] != current_user["user_id"]:
-        raise HTTPException(status_code=403, detail="Not your claim")
-
+def pickup_food(claim_id: uuid.UUID, current_user=Depends(require_role("ngo"))):
+    """Start pickup: generates a one-time code the donor can see. The NGO must
+    collect it from the donor in person and submit it to /verify."""
+    claim = _own_claim(claim_id, current_user["user_id"])
     if claim["status"] != "CLAIMED":
-        raise HTTPException(status_code=400, detail="Invalid claim state")
+        raise HTTPException(400, "Invalid claim state")
 
-    # 🔒 CHECK: pickup already initiated?
-    existing_verification = (
-        supabase
-        .table("pickup_verification")
-        .select("id, otp_code")
-        .eq("claim_id", claim_id)
-        .execute()
-    ).data
+    existing = _latest_verification(claim["id"])
+    if existing and not existing["verified"] and parse_iso(existing["expires_at"]) > utcnow():
+        body = {"message": "Pickup already initiated. Ask the donor for the code."}
+        if config.ALLOW_DEMO_LOGIN:
+            body["otp_for_demo"] = existing["otp_code"]
+        return body
 
-    if existing_verification:
-        # Idempotent response (safe retry)
-        return {
-            "message": "Pickup already initiated",
-            "otp_for_demo": existing_verification[0]["otp_code"]
+    otp = f"{secrets.randbelow(900000) + 100000}"
+    supabase.table("pickup_verification").insert(
+        {
+            "claim_id": claim["id"],
+            "method": "OTP",
+            "otp_code": otp,
+            "expires_at": (utcnow() + timedelta(minutes=config.OTP_TTL_MINUTES)).isoformat(),
+            "attempts": 0,
+            "verified": False,
         }
+    ).execute()
 
-    # Generate OTP (static for MVP)
-    otp = "123456"
-
-    # Insert verification row
-    supabase.table("pickup_verification").insert({
-        "claim_id": claim_id,
-        "method": "OTP",
-        "otp_code": otp,
-        "verified": False
-    }).execute()
-
-    return {
-        "message": "Pickup initiated",
-        "otp_for_demo": otp
-    }
+    body = {"message": "Pickup initiated. Ask the donor for the 6-digit code."}
+    if config.ALLOW_DEMO_LOGIN:
+        body["otp_for_demo"] = otp
+    return body
 
 
 @router.post("/claims/{claim_id}/verify")
-def verify_pickup(claim_id: str, payload: VerifyPickupRequest, current_user=Depends(get_current_user)):
-    if current_user["role"] != "ngo":
-        raise HTTPException(status_code=403, detail="Only NGOs can verify pickup")
+def verify_pickup(
+    claim_id: uuid.UUID,
+    payload: VerifyPickupRequest,
+    current_user=Depends(require_role("ngo")),
+):
+    claim = _own_claim(claim_id, current_user["user_id"])
+    if claim["status"] != "CLAIMED":
+        raise HTTPException(400, "Invalid claim state")
 
-    otp_input = payload.otp
-    if not otp_input:
-        raise HTTPException(status_code=400, detail="OTP required")
+    v = _latest_verification(claim["id"])
+    if not v or v["verified"]:
+        raise HTTPException(404, "No pending pickup verification. Start pickup first.")
+    if parse_iso(v["expires_at"]) <= utcnow():
+        raise HTTPException(400, "OTP expired. Start pickup again to get a new code.")
+    if v["attempts"] >= config.OTP_MAX_ATTEMPTS:
+        raise HTTPException(429, "Too many wrong attempts. Start pickup again.")
 
-    # Fetch latest OTP (order by id, not created_at)
-    verification_rows = (
-        supabase
-        .table("pickup_verification")
-        .select("*")
-        .eq("claim_id", claim_id)
-        .order("id", desc=True)
-        .limit(1)
-        .execute()
-    ).data
+    if not hmac.compare_digest(str(v["otp_code"]), payload.otp.strip()):
+        supabase.table("pickup_verification").update(
+            {"attempts": v["attempts"] + 1}
+        ).eq("id", v["id"]).execute()
+        raise HTTPException(400, "Invalid OTP")
 
-    if not verification_rows:
-        raise HTTPException(status_code=404, detail="Verification not found")
-
-    verification = verification_rows[0]
-
-    if verification["otp_code"] != otp_input:
-        raise HTTPException(status_code=400, detail="Invalid OTP")
-
-    # Mark THIS OTP as verified (by id, not claim_id)
-    supabase.table("pickup_verification").update({
-        "verified": True,
-        "verified_at": datetime.utcnow().isoformat()
-    }).eq("id", verification["id"]).execute()
-
-    # Fetch claim to get food_post_id
-    claim = (
-        supabase
-        .table("claims")
-        .select("food_post_id")
-        .eq("id", claim_id)
-        .single()
-        .execute()
-    ).data
-
-    # Update claim
-    supabase.table("claims").update({
-        "status": "PICKED",
-        "picked_at": datetime.utcnow().isoformat()
-    }).eq("id", claim_id).execute()
-
-    # Update food post using food_post_id (CORRECT)
-    supabase.table("food_posts").update({
-        "status": "PICKED"
-    }).eq("id", claim["food_post_id"]).execute()
-
+    now = utcnow_iso()
+    supabase.table("pickup_verification").update(
+        {"verified": True, "verified_at": now}
+    ).eq("id", v["id"]).execute()
+    supabase.table("claims").update({"status": "PICKED", "picked_at": now}).eq(
+        "id", claim["id"]
+    ).execute()
+    supabase.table("food_posts").update({"status": "PICKED"}).eq(
+        "id", claim["food_post_id"]
+    ).execute()
     return {"message": "Pickup verified, food picked"}

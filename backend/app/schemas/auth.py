@@ -1,17 +1,22 @@
-from pydantic import BaseModel, Field
+from typing import Optional
+
+from pydantic import BaseModel, EmailStr, Field
 
 
 class LoginRequest(BaseModel):
-    """Demo: pass only role. Real login: pass email + password."""
-    role: str | None = Field(None, pattern="^(donor|ngo|admin)$")
-    email: str | None = None
-    password: str | None = None
+    """Real login: email + password. Demo login (role only) must be enabled by env flag."""
+
+    role: Optional[str] = Field(None, pattern="^(donor|ngo|admin)$")
+    email: Optional[str] = None
+    password: Optional[str] = None
 
 
 class RegisterRequest(BaseModel):
-    email: str = Field(..., min_length=1, max_length=255)
-    password: str = Field(..., min_length=6, max_length=100)
-    role: str = Field(..., pattern="^(donor|ngo|admin)$")
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+    # Admins cannot self-register; they are created with scripts/create_admin.py
+    role: str = Field(..., pattern="^(donor|ngo)$")
+    org_name: Optional[str] = Field(None, max_length=200)
 
 
 class TokenResponse(BaseModel):
@@ -19,6 +24,7 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user_id: str
     role: str
+    verified: bool = True
 
 
 class RegisterResponse(BaseModel):
@@ -26,3 +32,4 @@ class RegisterResponse(BaseModel):
     user_id: str
     email: str
     role: str
+    verified: bool
