@@ -1,16 +1,18 @@
 # FeedChain – Food Rescue & Distribution System
 
-**Team:** CODE_AVENGERS
+**Personal portfolio copy** — maintained by Mohammed Abuzar J.
 
-| Member | Role |
-| --- | --- |
-| Mohammed Aasif | Database Design & Presenter |
-| Mohammed Ayaz A | Backend Architecture & System Design |
-| T. Mohammed Nabeel | Backend Logic & API Integration |
-| Mohammed Abuzar J | Testing & Flow Validation |
-| Mohammed Aamir. T | Documentation & Demo Flow |
+FeedChain began as a collaborative project. This repository highlights my work on the current implementation while preserving the project's history and attribution.
 
-**Live demo:** _add your Vercel URL_ · **API docs:** _add your Render URL_`/docs`
+**Live demo:** _add your Vercel URL_ · **API docs:** _add your Render URL_/docs
+
+## What I implemented in this version
+
+- Email/password authentication with bcrypt password hashing, JWT sessions, role checks, NGO approval, and an admin creation script.
+- Food rescue lifecycle APIs for posts, exclusive claims, ownership checks, pickup OTP verification, and distribution impact tracking.
+- Supabase/PostgreSQL schema and constraints, plus 32 backend tests covering authentication, security, and lifecycle flows.
+- Frontend integration with the real API, including donor, NGO, admin, and impact views.
+- CI, Docker, Render, and Vercel configuration for build and deployment.
 
 ## Problem
 
